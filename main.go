@@ -1,63 +1,57 @@
 package main
 
 import (
-	"bufio"
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"os/signal"
 	"sis-ptoject/analyzer"
-	"strings"
+	"syscall"
 	"time"
 )
 
 func main() {
 	storage := analyzer.NewInMemoryStorage()
-
-	service := analyzer.NewServiceWithConfig(storage, 3, 5)
+	service := analyzer.NewServiceWithOptions(storage, 3, 10, 5*time.Second)
 	service.Start()
 
-	fmt.Println("=== Анализатор текста (Checkpoint 2: Worker Pool) ===")
-	fmt.Println("Запущено 3 воркера, размер очереди: 5.")
-	fmt.Println("Введите текст для асинхронной обработки (или 'exit' для выхода):")
+	handler := analyzer.NewHandler(service)
+	server := &http.Server{
+		Addr:         ":8080",
+		Handler:      handler.Routes(),
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 10 * time.Second,
+	}
 
-	scanner := bufio.NewScanner(os.Stdin)
+	stopSig := make(chan os.Signal, 1)
+	signal.Notify(stopSig, os.Interrupt, syscall.SIGTERM)
 
-	for {
-		fmt.Print("\nВведите текст > ")
-		if !scanner.Scan() {
-			break
+	go func() {
+		fmt.Println("HTTP-сервер запущен на http://localhost:8080")
+		fmt.Println("Эндпоинты: POST /tasks, GET /tasks/{id}, DELETE /tasks/{id}")
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Printf("Ошибка запуска HTTP-сервера: %v\n", err)
+			os.Exit(1)
 		}
+	}()
 
-		input := scanner.Text()
-		if strings.TrimSpace(strings.ToLower(input)) == "exit" {
-			fmt.Println("Остановка воркеров и завершение оставшихся задач...")
-			service.Shutdown()
-			fmt.Println("Все воркеры остановлены. Пока!")
-			break
-		}
+	<-stopSig
+	fmt.Println("\nПолучен сигнал завершения. Начинаем Graceful Shutdown...")
 
-		task, err := service.CreateTask(input)
-		if err != nil {
-			fmt.Println("❌ Ошибка валидации:", err)
-			continue
-		}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 
-		if err := service.SubmitTask(task.ID); err != nil {
-			fmt.Println("❌ Ошибка отправки в очередь:", err)
-			continue
-		}
-		fmt.Printf("📥 Задача #%d принята в очередь\n", task.ID)
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		fmt.Printf("Таймаут остановки HTTP-сервера: %v\n", err)
+	} else {
+		fmt.Println("HTTP-сервер успешно остановлен.")
+	}
 
-		time.Sleep(50 * time.Millisecond)
-
-		resTask, err := service.GetTask(task.ID)
-		if err == nil && resTask.State == analyzer.StateCompleted {
-			fmt.Printf("✅ Задача #%d обработана [Статус: %s]\n", resTask.ID, resTask.State)
-			fmt.Printf("   Слов: %d | Символов: %d | Гласных: %d | Самое длинное слово: %s\n",
-				resTask.Result.WordCount,
-				resTask.Result.CharCount,
-				resTask.Result.VowelCount,
-				resTask.Result.LongestWord,
-			)
-		}
+	if err := service.ShutdownWithContext(shutdownCtx); err != nil {
+		fmt.Printf("Таймаут завершения воркеров: %v\n", err)
+	} else {
+		fmt.Println("Все воркеры завершили работу.")
 	}
 }

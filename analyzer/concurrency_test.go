@@ -1,6 +1,7 @@
 package analyzer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -57,7 +58,7 @@ func TestWorkerPool_ConcurrentExecution(t *testing.T) {
 	releaseWorkers := make(chan struct{})
 	var once sync.Once
 
-	service.processHook = func(taskID int) {
+	service.processHook = func(ctx context.Context, taskID int) {
 		current := activeWorkers.Add(1)
 		if current >= 2 {
 			once.Do(func() {
@@ -114,7 +115,7 @@ func TestWorkerPool_QueueFull(t *testing.T) {
 	blockWorkers := make(chan struct{})
 	workersStarted := make(chan struct{}, 2)
 
-	service.processHook = func(taskID int) {
+	service.processHook = func(ctx context.Context, taskID int) {
 		workersStarted <- struct{}{}
 		<-blockWorkers
 	}
